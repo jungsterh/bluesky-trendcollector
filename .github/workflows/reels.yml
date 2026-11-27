@@ -1,0 +1,151 @@
+name: instagram reels
+
+# Render a Sharding 101 reel, and (optionally) publish it to Instagram.
+#
+# Manual run (Actions -> instagram reels -> Run workflow):
+#   topic   = a slug, or "next" for the first part not yet on the account
+#   publish = false -> render only; download the "reel" artifact and review it
+#   publish = true  -> host the MP4 on GitHub Pages, then publish it as a Reel
+#
+# Schedule: renders the next part Tue/Thu/Sat. It publishes only when the
+# repository variable AUTO_PUBLISH is "true".
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Reel slug, or 'next'"
+        default: next
+      publish:
+        description: "Publish to Instagram (off = render for review only)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "41 15 * * 2,4,6"   # 10:41 New York time (EST)
+
+concurrency:
+  group: instagram-reels
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    outputs:
+      slug: ${{ steps.pick.outputs.slug }}
+      file: ${{ steps.pick.outputs.file }}
+      publish: ${{ steps.pick.outputs.publish }}
+    env:
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libfontconfig1
+      - run: pip install -r requirements-reels.txt
+
+      - name: Pick the reel
+        id: pick
+        run: |
+          topic="${{ inputs.topic || 'next' }}"
+          if [ "$topic" = "next" ]; then
+            topic=$(python -m reelmaker next) || { echo "Nothing left to post."; echo "slug=" >> "$GITHUB_OUTPUT"; exit 0; }
+          fi
+          part=$(python -c "from reelmaker.topics import by_slug; print(f'{by_slug(\"$topic\").part:02d}')")
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            publish="${{ vars.AUTO_PUBLISH == 'true' }}"
+          else
+            publish="${{ inputs.publish }}"
+          fi
+          echo "slug=$topic" >> "$GITHUB_OUTPUT"
+          echo "file=$part-$topic.mp4" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Reel: $topic (publish: $publish)"
+
+      - name: Render
+        if: steps.pick.outputs.slug != ''
+        run: python -m reelmaker render --topic "${{ steps.pick.outputs.slug }}" --out out/reels
+
+      - name: Check video specs
+        if: steps.pick.outputs.slug != ''
+        run: |
+          ffprobe -v error -show_entries stream=codec_name,profile,width,height,pix_fmt,r_frame_rate,sample_rate,channels \
+            -show_entries format=duration,size -of compact "out/reels/${{ steps.pick.outputs.file }}"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.pick.outputs.slug != ''
+        with:
+          name: reel
+          path: out/reels
+          retention-days: 30
+
+      - name: Summary
+        if: steps.pick.outputs.slug != ''
+        run: |
+          {
+            echo "## ${{ steps.pick.outputs.slug }}"
+            echo "Download the **reel** artifact below to review the video and sheet."
+            echo '### Caption'
+            echo '```'
+            cat out/reels/*.caption.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: render
+    if: needs.render.outputs.slug != '' && needs.render.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libfontconfig1
+      - run: pip install -r requirements-reels.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: reel
+          path: out/reels
+
+      - name: Build the hosting site
+        run: |
+          mkdir -p site/reels
+          cp out/reels/*.mp4 site/reels/
+          touch site/.nojekyll
+          echo '<!doctype html><title>reels</title><p>Video hosting for Instagram publishing.</p>' > site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Wait until the video is public
+        id: url
+        run: |
+          url="${{ steps.deploy.outputs.page_url }}reels/${{ needs.render.outputs.file }}"
+          for i in $(seq 1 30); do
+            if curl -sfI "$url" | grep -qi '^content-type: video/mp4'; then
+              echo "url=$url" >> "$GITHUB_OUTPUT"; echo "ready: $url"; exit 0
+            fi
+            sleep 10
+          done
+          echo "video never became reachable: $url"; exit 1
+
+      - name: Publish to Instagram
+        run: |
+          python -m reelmaker publish --topic "${{ needs.render.outputs.slug }}" --video-url "${{ steps.url.outputs.url }}" | tee result.json
+          echo "Published: $(cat result.json)" >> "$GITHUB_STEP_SUMMARY"

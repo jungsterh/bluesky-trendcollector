@@ -1,0 +1,3 @@
+moviepy>=2.1
+skia-python>=87
+numpy>=1.26

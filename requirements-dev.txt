@@ -1,2 +1,3 @@
 -r requirements.txt
+-r requirements-reels.txt
 pytest>=8

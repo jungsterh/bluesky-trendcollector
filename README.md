@@ -99,6 +99,43 @@ DATABASE_URL=postgresql://app:app@localhost:5432/trends_test KAFKA_BOOTSTRAP=loc
 Without `KAFKA_BOOTSTRAP`, the real-Kafka test is skipped. The other tests use
 an in-memory Kafka fake and a real PostgreSQL.
 
+## Instagram reels: Sharding 101
+
+`reelmaker/` makes an 8-part series of 38–45 second vertical videos about
+sharding, and publishes them to Instagram.
+
+| Part | Topic |
+|---|---|
+| 1 | Shard key selection |
+| 2 | Data colocation |
+| 3 | Logical and physical partition mapping |
+| 4 | Hot shards and dedicated shards |
+| 5 | Sequence counter contention |
+| 6 | Micro-batching and buffer management |
+| 7 | Cross-shard user-to-conversation mapping |
+| 8 | Denormalization and write amplification |
+
+- **Drawing:** [skia-python](https://github.com/kyamagu/skia-python) draws each
+  1080×1920 frame (animated diagrams, captions, progress bar).
+- **Video:** [MoviePy](https://github.com/Zulko/moviepy) assembles the frames and
+  the audio into an MP4 (H.264 High, 30 fps, AAC 48 kHz stereo, `+faststart`).
+- **Audio:** an original pad and section ticks, synthesized with NumPy. There is
+  no third-party music.
+- **Fonts:** Fira Sans (OFL) and DejaVu Sans Mono, bundled with their licenses.
+
+```bash
+pip install -r requirements-reels.txt
+python -m reelmaker list
+python -m reelmaker render --topic shard-key-selection   # -> out/reels/*.mp4, caption, frame sheet
+python -m reelmaker render --topic all
+```
+
+To change a reel, edit its script in `reelmaker/topics_1.py` or `topics_2.py`.
+Each beat is a caption plus a small drawing function. `*word*` highlights a word.
+
+Publishing uses the Instagram API with Instagram Login and the
+`.github/workflows/reels.yml` workflow. See **[docs/INSTAGRAM_SETUP.md](docs/INSTAGRAM_SETUP.md)**.
+
 ## Configuration
 
 | Variable | Default |
